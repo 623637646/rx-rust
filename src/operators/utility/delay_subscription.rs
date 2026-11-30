@@ -4,11 +4,15 @@
 //! [`ObservableExt::delay_subscription`](crate::observable::ObservableExt::delay_subscription).
 
 use crate::{
-    disposable::dispose_on_drop::DisposeOnDrop,
+    delegate_disposal,
+    disposable::{
+        Disposable, chain_disposal::ChainDisposal, dispose_on_drop::DisposeOnDrop,
+        replaceable_disposal::ReplaceableDisposal,
+    },
     observable::{JoinedSchedulerModeOf, Observable, ObservableTypes},
     observer::Observer,
-    operators::utility::subscribe_on::{self, SubscribeOn, SubscribeOnTask},
-    scheduler::{Scheduler, SchedulerTypes},
+    scheduler::{OnceContext, Scheduler, SchedulerTypes, Task},
+    thread_mode::ThreadMode,
 };
 use educe::Educe;
 use std::time::Duration;
@@ -21,8 +25,9 @@ use std::time::Duration;
 /// later, so what it emits in the meantime is not seen. A disposal before the delay is over
 /// cancels the subscription, which then never happens.
 ///
-/// It is a [`SubscribeOn`] whose task waits `delay` first, so the source is subscribed from a task
-/// of `scheduler`, and the mode joins the source's and the scheduler's, as there.
+/// The source is subscribed from a task of `scheduler`, so the mode joins the source's and the
+/// scheduler's. A [`SubscribeOn`](crate::operators::utility::subscribe_on::SubscribeOn) is this
+/// operator with no delay; its documentation shows what the joined mode means.
 ///
 /// It is also what a [`Retry`](crate::operators::error_handling::retry::Retry) with a back-off
 /// retries with; see its documentation.
@@ -58,7 +63,10 @@ use std::time::Duration;
 #[educe(Debug, Clone)]
 pub struct DelaySubscription<OE, S> {
     source: OE,
-    delay: Duration,
+    /// How long the task waits before it subscribes: `None` only for a
+    /// [`SubscribeOn`](crate::operators::utility::subscribe_on::SubscribeOn), whose task runs at
+    /// once.
+    delay: Option<Duration>,
     scheduler: S,
 }
 
@@ -69,11 +77,35 @@ impl<OE, S> DelaySubscription<OE, S> {
     pub fn new(source: OE, delay: Duration, scheduler: S) -> Self {
         Self {
             source,
-            delay,
+            delay: Some(delay),
+            scheduler,
+        }
+    }
+
+    /// A [`DelaySubscription`] whose task subscribes as soon as it runs, what a
+    /// [`SubscribeOn`](crate::operators::utility::subscribe_on::SubscribeOn) is.
+    pub(crate) fn immediate(source: OE, scheduler: S) -> Self {
+        Self {
+            source,
+            delay: None,
             scheduler,
         }
     }
 }
+
+delegate_disposal!(
+    Disposal<M, SD, D>,
+    ChainDisposal<SD, ReplaceableDisposal<M, D>>,
+    where M: ThreadMode, D: Disposable
+);
+
+/// The slot the task puts the source's subscription into once it has subscribed.
+type UpstreamSlot<OE, S> =
+    ReplaceableDisposal<JoinedSchedulerModeOf<OE, S>, <OE as ObservableTypes>::Disposal>;
+
+/// The task of a [`DelaySubscription`]: the source, the observer, and where to put the
+/// subscription.
+pub(crate) type DelaySubscriptionTask<OE, OR, S> = OnceContext<(OE, OR, UpstreamSlot<OE, S>)>;
 
 impl<T, E, OE, S> ObservableTypes for DelaySubscription<OE, S>
 where
@@ -82,19 +114,30 @@ where
 {
     type Item = T;
     type Error = E;
-    /// The mode of the [`SubscribeOn`] it is, with a delay.
+    /// Relative to the thread that subscribes, the events come from the scheduler's thread, where
+    /// the subscription is moved, and the source may move them again, so the mode is both joined.
     type Mode = JoinedSchedulerModeOf<OE, S>;
-    /// The disposal of the [`SubscribeOn`] it is, with a delay.
-    type Disposal = subscribe_on::Disposal<JoinedSchedulerModeOf<OE, S>, S::Disposal, OE::Disposal>;
+    /// First the task that subscribes, then the subscription it made.
+    type Disposal = Disposal<JoinedSchedulerModeOf<OE, S>, S::Disposal, OE::Disposal>;
 }
 
 impl<T, E, OE, S, OR> Observable<OR> for DelaySubscription<OE, S>
 where
     OR: Observer<T, E>,
     OE: Observable<OR, Item = T, Error = E>,
-    S: Scheduler<SubscribeOnTask<OE, OR, S>>,
+    S: Scheduler<DelaySubscriptionTask<OE, OR, S>>,
 {
     fn subscribe(self, observer: OR) -> DisposeOnDrop<Self::Disposal> {
-        SubscribeOn::delayed(self.source, self.scheduler, self.delay).subscribe(observer)
+        // The subscription happens later, and the disposal may come first: the slot then hands
+        // the subscription back to be disposed at once.
+        let upstream_slot = UpstreamSlot::<OE, S>::default();
+        let task = Task::once(
+            (self.source, observer, upstream_slot.clone()),
+            |(source, observer, upstream_slot)| {
+                upstream_slot.replace_with(|| source.subscribe(observer));
+            },
+        );
+        let disposal = self.scheduler.run_task(task, self.delay);
+        disposal.then(upstream_slot).map_inner_into()
     }
 }
