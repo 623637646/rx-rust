@@ -4,6 +4,107 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-11-30
+
+### Migrating from 3.x
+
+What a program meets as it upgrades. Every breaking change is under Changed and Removed; most
+only affect code that writes out an operator's `Disposal` type or writes its own operators.
+
+3.x | 4.0
+--- | ---
+`hook_on_next(\|o: &mut dyn Observer<T, E>, v\| …)`, a closure that annotates its observer | `hook_on_next_dyn(…)`, or `HookOnNext::new_dyn(…)`
+`hook_on_next(\|o, v\| o.on_next(v))`, `Observer` not in scope | `use rx_rust::observer::Observer;`
+`HookOnNext::new::<T, E>(…)` | `HookOnNext::new(…)`, or `HookOnNext::new::<OR>(…)`
+`Distinct<OE, fn(&T) -> T>`, `DistinctUntilChanged<OE, fn(&T) -> T>` | `Distinct<OE>`, `DistinctUntilChanged<OE>`
+`SendBoxedDisposal::new(d)`, `d.into_send_boxed()`, `d` `Send` but not `Sync` | make `d` `Sync` (its state under a `Mutex`), or `BoxedDisposal::new(d)`
+`subscribe_on::Disposal<M, SD, D>` | `delay_subscription::Disposal<M, SD, D>`
+`Merge<S, Unlimited>`, `ConcatEager<S, Unlimited>` | `Merge<S>`, `ConcatEager<S>` (or `Merge<S, ()>`)
+`subscribe_with_auto_dispose_on_termination::DisposalOf<OE>` | a `Disposal` of the operator's own, `delegate_disposal!` over `subscribe_with_auto_dispose_on_termination::Disposal<OE::Mode, OE::Disposal>`
+`join::DisposalOf<OE, OE2, DL, DR>`, `join::ModeOf<…>` | `<Join<…> as ObservableTypes>::Disposal`, `::Mode`
+`either_observable::Disposal<D1, D2>` | `EitherDisposal<D1, D2>`
+
+### Added
+
+- `ObservableExt::hook_on_next_dyn` and `HookOnNext::new_dyn`: the form of `hook_on_next` whose
+  callback gets the downstream observer as a `&mut dyn Observer`, so that it subscribes any
+  observer. It allocates nothing.
+
+### Changed
+
+- **Breaking:** `hook_on_next` hands its callback an `Emitter`, the downstream observer itself,
+  instead of a `&mut dyn Observer`: the call is static and inlines into the operator, where a
+  vtable stood on the path of every item. `HookOnNext` gains a `const DYN: bool = false`
+  parameter, and `HookOnNext::new` takes the observer type `OR` as its type parameter instead of
+  `T, E`. A closure that leaves its parameters unannotated is unaffected, except that calling a
+  method on the observer needs `Observer` in scope. One that annotates the observer as
+  `&mut dyn Observer<T, E>` moves to `hook_on_next_dyn`.
+- **Breaking:** `SendBoxedDisposal` boxes a `dyn ErasedDisposable + Send + Sync`: its `new`,
+  `DisposableExt::into_send_boxed` and the subscription of `SendBoxedObservable` and
+  `SendCloneableBoxedObservable` ask `Sync` of the disposal too. A subscription is what a program
+  stores, often where `Sync` is required — a static, a framework's shared state — and every
+  disposal of the `Shared` mode already is. See `docs/decisions/0017-sync-erased-disposal.md`.
+- **Breaking:** `distinct` and `distinct_until_changed` without a key selector are forms of their
+  own: `Distinct<OE>` and `DistinctUntilChanged<OE>` (`F` defaults to `()`) instead of
+  `Distinct<OE, fn(&T) -> T>`. They no longer pass every item through a function pointer that
+  clones it: `distinct` keeps the items themselves, and `distinct_until_changed` compares them
+  with `PartialEq` and clones only those it emits. Their fluent methods no longer ask
+  `Item: Clone`; the `Observable` impls ask what they need (`Clone + Eq + Hash`,
+  `Clone + PartialEq`).
+- **Breaking:** an operator's `Disposal` is its own unless no other implementation would change
+  it — one passed through from its source, that of the operator it is by definition, or one that
+  is what the observable is — so that rewriting an operator no longer changes its public type:
+  - `single`, `element_at`, `take_while`, `contains`, `all` and `dematerialize` each have a
+    `Disposal<M, D>` of their own instead of
+    `subscribe_with_auto_dispose_on_termination::Disposal`, and `first`, which is
+    `element_at(0)`, takes `element_at::Disposal`;
+  - `join` and `group_join` each have a `Disposal` of their own instead of re-exporting the
+    machinery's;
+  - `buffer_with_time` has a `Disposal` of its own instead of
+    `buffer_with_time_and_shift::Disposal`;
+  - `subscribe_on`, which is `delay_subscription` with no delay, takes
+    `delay_subscription::Disposal`;
+  - `EitherObservable`'s is `EitherDisposal` itself, not a delegate around it;
+  - the disposals of `zip` and `with_latest_from` are parameterized by what the operator's types
+    decide: `zip::Disposal<M, T, E, D>` (the queues come from the item `T`) and
+    `with_latest_from::Disposal<M, T, E, I, SL, D>` (the slots and the source's disposal, rather
+    than the tuple of them).
+
+  A program that only stores a subscription, or erases it, is unaffected.
+- **Breaking:** the limit of a `Merge` or a `ConcatEager` with none is `()`, the default, instead
+  of `Unlimited`; a limited one is still a `NonZeroUsize`.
+- The `Disposal`s of `catch`, `switch_if_empty`, `observe_on`, `do_after_disposal` and the
+  operators over an `Option` ask nothing of their inner disposal in their where-clause that the
+  inner type does not ask itself.
+- `last` keeps the one item it may emit in an `Option`, `ignore_elements` drops each item in its
+  own observer, and a unicast subject takes its event constructor as an `impl FnOnce`.
+- The buffer and window operators whose groups may overlap clone an item through a zero-sized
+  type rather than through a `fn(&T) -> T`, so the clone is inlined — a copy for a `Copy`
+  item — and the operators that never overlap compile no clone at all. No public signature
+  changes for it.
+
+### Removed
+
+- **Breaking:** `subscribe_on::Disposal`. Use `delay_subscription::Disposal`.
+- **Breaking:** `merge::Unlimited` and `concat_eager::Unlimited`. Use `()`.
+- **Breaking:** `subscribe_with_auto_dispose_on_termination::DisposalOf`. An operator written
+  outside the crate names its own `Disposal` with `delegate_disposal!`, as the example of
+  `subscribe_with_context` now does.
+- **Breaking:** `join::DisposalOf`, `join::ModeOf`, and the same in `group_join`.
+- **Breaking:** `either_observable::Disposal`. `EitherObservable`'s disposal is `EitherDisposal`.
+- **Breaking:** the re-exports of the observers and helper types of the operators built on shared
+  machinery, none of which a program can build or needs to name — a bound goes on the operator,
+  `BufferWithCount<OE>: Observable<OR>`: `SpanObserver` from `debounce`, `audit` and
+  `throttle_latest`; `Bundles`, `Windows`, `Action`, `DelegateObserver` and the source, boundary,
+  time and count observers and their aliases from the buffer and window operators;
+  `DurationObserver`, `LeftObserver` and `RightObserver` from `join` and `group_join`; `Enqueue`,
+  `Identity`, `Replace`, `Ignore`, `SourceObserver` and `InnerObserver` from the flattening
+  operators; the reorder types from `concat_eager` and `concat_eager_all`. `merge` keeps a
+  `#[doc(hidden)]` `MergeObserver`.
+- The hidden `observable::CollectedCursor`, `SourceSet::CollectedCursor`, `TupleIndex`,
+  `ListSlots`, `ReservationSlot`, `TupleSlots` and `IntoReversed` re-exports, which no public
+  signature names.
+
 ## [3.0.0] - 2026-11-25
 
 ### Migrating from 2.x
@@ -738,7 +839,8 @@ themes rather than every change.
 
 Initial public release on crates.io.
 
-[Unreleased]: https://github.com/623637646/rx-rust/compare/3.0.0...HEAD
+[Unreleased]: https://github.com/623637646/rx-rust/compare/4.0.0...HEAD
+[4.0.0]: https://github.com/623637646/rx-rust/compare/3.0.0...4.0.0
 [3.0.0]: https://github.com/623637646/rx-rust/compare/2.0.1...3.0.0
 [2.0.1]: https://github.com/623637646/rx-rust/compare/2.0.0...2.0.1
 [2.0.0]: https://github.com/623637646/rx-rust/compare/1.0.1...2.0.0
