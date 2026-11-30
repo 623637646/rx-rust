@@ -10,8 +10,11 @@
 //!   [`CloneableBoxedObservable`] keeps the source behind a shared pointer and clones it on every
 //!   subscription, so it can be cloned itself but requires the source to be `Clone`.
 //! - **Threads.** The `Send` flavors keep the ability to move to another thread and so require
-//!   their source, disposal and observers to be `Send` (the cloneable one also `Sync`, since its
-//!   clones share the source).
+//!   their source and observers to be `Send` (the cloneable one's source also `Sync`, since its
+//!   clones share it), and their source's disposal to be `Send` and `Sync`: the subscription is
+//!   what a user stores, often where `Sync` is asked regardless, and nothing can be done with a
+//!   shared reference to a disposal, so `Sync` costs it nothing (decision 0017). `Send` names the
+//!   flavor, the one that crosses threads, not every auto trait its types have.
 //!
 //! [`into_boxed`](crate::observable::ObservableExt::into_boxed) and
 //! [`into_cloneable_boxed`](crate::observable::ObservableExt::into_cloneable_boxed) pick the
@@ -46,8 +49,9 @@ use std::{marker::PhantomData, rc::Rc, sync::Arc};
 ///
 /// The storage decides the rest: `FnOnce` subscribes the source it owns once, `Fn` clones the
 /// source on every subscription and makes both types `Clone`. `source` lists the bounds on the
-/// boxed observable besides its `Observable` impls; a trailing `Send` also requires the disposal,
-/// and the observers that `$observable` boxes, to be `Send`.
+/// boxed observable besides its `Observable` impls; the lists after `$observer` and `$disposal`
+/// are the bounds their own `new` asks of what they box, which the observable then asks of the
+/// observers that `$observable` boxes and of the source's disposal.
 macro_rules! boxed_observable {
     (@subscribe FnOnce, $source:ident) => {
         $source
@@ -74,9 +78,8 @@ macro_rules! boxed_observable {
         $observable:ident,
         $(#[$for_meta:meta])*
         $observable_for:ident,
-        $observer:ident,
-        $disposal:ident
-        $(, $send:ident)?
+        $observer:ident: [$($observer_bound:ident),*],
+        $disposal:ident: [$($disposal_bound:ident),*]
     ) => {
         boxed_observable!(@derive $fn_trait,
             $(#[$for_meta])*
@@ -97,7 +100,7 @@ macro_rules! boxed_observable {
                 OR: Observer<T, E>,
                 OE: Observable<OR> + ObservableTypes<Item = T, Error = E, Mode = M>
                     $(+ $source_bound)* + 'oe,
-                OE::Disposal: 'sub $(+ $send)?,
+                OE::Disposal: 'sub $(+ $disposal_bound)*,
             {
                 Self {
                     subscribe: $pointer::new(move |observer| {
@@ -142,7 +145,7 @@ macro_rules! boxed_observable {
                 OE: Observable<$observer<'or, T, E>>
                     + ObservableTypes<Item = T, Error = E, Mode = M>
                     $(+ $source_bound)* + 'oe,
-                OE::Disposal: 'sub $(+ $send)?,
+                OE::Disposal: 'sub $(+ $disposal_bound)*,
             {
                 Self($observable_for::new(observable))
             }
@@ -157,7 +160,7 @@ macro_rules! boxed_observable {
 
         impl<'or, T, E, M: ThreadMode, OR> Observable<OR> for $observable<'or, '_, '_, T, E, M>
         where
-            OR: Observer<T, E> $(+ $send)? + 'or,
+            OR: Observer<T, E> $(+ $observer_bound)* + 'or,
         {
             #[inline]
             fn subscribe(self, observer: OR) -> DisposeOnDrop<Self::Disposal> {
@@ -207,21 +210,22 @@ boxed_observable!(
     /// every event after it is statically dispatched. The price is that `OR` is part of the type.
     /// Use [`BoxedObservable`] to accept any observer.
     BoxedObservableFor,
-    BoxedObserver,
-    BoxedDisposal
+    BoxedObserver: [],
+    BoxedDisposal: []
 );
 
 boxed_observable!(
     Box<dyn FnOnce + Send>,
     source: [Send],
-    /// A [`BoxedObservable`] that is `Send`, and so are its disposal and observers.
+    /// A [`BoxedObservable`] that is `Send`, and so are its observers; its disposal is `Send` and
+    /// `Sync`.
     SendBoxedObservable,
-    /// A [`BoxedObservableFor`] that is `Send`, and so is its disposal. The observer need not be:
-    /// what the source requires of it is already stated by `Observable<OR>`.
+    /// A [`BoxedObservableFor`] that is `Send`, and whose disposal is `Send` and `Sync`. The
+    /// observer need not be `Send`: what the source requires of it is already stated by
+    /// `Observable<OR>`.
     SendBoxedObservableFor,
-    SendBoxedObserver,
-    SendBoxedDisposal,
-    Send
+    SendBoxedObserver: [Send],
+    SendBoxedDisposal: [Send, Sync]
 );
 
 boxed_observable!(
@@ -251,21 +255,20 @@ boxed_observable!(
     /// A [`BoxedObservableFor`] that can be cloned: the [`CloneableBoxedObservable`] of a fixed
     /// observer type `OR`.
     CloneableBoxedObservableFor,
-    BoxedObserver,
-    BoxedDisposal
+    BoxedObserver: [],
+    BoxedDisposal: []
 );
 
 boxed_observable!(
     Arc<dyn Fn + Send + Sync>,
     source: [Clone, Send, Sync],
-    /// A [`CloneableBoxedObservable`] that is `Send` and `Sync`; its disposal and observers are
-    /// `Send`.
+    /// A [`CloneableBoxedObservable`] that is `Send` and `Sync`, and so is its disposal; its
+    /// observers are `Send`.
     SendCloneableBoxedObservable,
-    /// A [`CloneableBoxedObservableFor`] that is `Send` and `Sync`, and whose disposal is `Send`.
+    /// A [`CloneableBoxedObservableFor`] that is `Send` and `Sync`, and so is its disposal.
     SendCloneableBoxedObservableFor,
-    SendBoxedObserver,
-    SendBoxedDisposal,
-    Send
+    SendBoxedObserver: [Send],
+    SendBoxedDisposal: [Send, Sync]
 );
 
 /// What a [thread mode](crate::thread_mode) means for an erased observable: the box
@@ -298,7 +301,7 @@ impl BoxedObservableMode for Shared {
 }
 
 /// An observable that can be erased into the [`BoxedObservableMode::Boxed`] of its mode `M`: any
-/// observable for [`Local`], a `Send` one with a `Send` disposal for [`Shared`].
+/// observable for [`Local`], a `Send` one with a `Send` and `Sync` disposal for [`Shared`].
 ///
 /// [`into_boxed`](crate::observable::ObservableExt::into_boxed) asks for it, so that what the box
 /// requires, `Send` included, is checked where the mode is concrete.
@@ -331,7 +334,7 @@ where
             SendBoxedObserver<'or, <OE as ObservableTypes>::Item, <OE as ObservableTypes>::Error>,
         > + Send
         + 'oe,
-    <OE as ObservableTypes>::Disposal: Send + 'sub,
+    <OE as ObservableTypes>::Disposal: Send + Sync + 'sub,
 {
     fn box_observable(self) -> SendBoxedObservable<'or, 'sub, 'oe, OE::Item, OE::Error, Shared> {
         SendBoxedObservable::new(self)
@@ -339,8 +342,8 @@ where
 }
 
 /// An observable that can be erased into the [`BoxedObservableMode::CloneableBoxed`] of its mode
-/// `M`: any `Clone` observable for [`Local`], a `Send` and `Sync` one with a `Send` disposal for
-/// [`Shared`].
+/// `M`: any `Clone` observable for [`Local`], a `Send` and `Sync` one with a `Send` and `Sync`
+/// disposal for [`Shared`].
 ///
 /// [`into_cloneable_boxed`](crate::observable::ObservableExt::into_cloneable_boxed) asks for it;
 /// see [`IntoBoxedObservable`].
@@ -379,7 +382,7 @@ where
         + Send
         + Sync
         + 'oe,
-    <OE as ObservableTypes>::Disposal: Send + 'sub,
+    <OE as ObservableTypes>::Disposal: Send + Sync + 'sub,
 {
     fn box_cloneable_observable(
         self,

@@ -97,10 +97,10 @@ pub trait DisposableExt: Disposable + Sized {
         BoxedDisposal::new(self)
     }
 
-    /// Erases the type of this disposal, keeping it `Send`.
+    /// Erases the type of this disposal, keeping it `Send` and `Sync`.
     fn into_send_boxed<'dis>(self) -> SendBoxedDisposal<'dis>
     where
-        Self: Send + 'dis,
+        Self: Send + Sync + 'dis,
     {
         SendBoxedDisposal::new(self)
     }

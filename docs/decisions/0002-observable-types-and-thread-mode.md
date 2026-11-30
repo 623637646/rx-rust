@@ -126,9 +126,10 @@ pub trait Scheduler<TC, P = ()>: SchedulerTypes + Clone {
    box `BoxedObservableMode` gives the source's mode — `BoxedObservable` /
    `CloneableBoxedObservable` for `Local`, `SendBoxedObservable` / `SendCloneableBoxedObservable`
    for `Shared` — the way `ObserverMode` picks the boxed observer, and `IntoBoxedObservable` /
-   `IntoCloneableBoxedObservable` check what that box asks, `Send` included, where the mode is
-   concrete. A box of the other flavor is made by its constructor: `SendBoxedObservable::new` for a
-   `Local` source that is `Send`, to be moved to another thread before it is subscribed;
+   `IntoCloneableBoxedObservable` check what that box asks, `Send` included (and `Sync` of the
+   disposal, [decision 0017](0017-sync-erased-disposal.md)), where the mode is concrete. A box of
+   the other flavor is made by its constructor: `SendBoxedObservable::new` for a `Local` source
+   that is `Send`, to be moved to another thread before it is subscribed;
    `BoxedObservable::new` for a `Shared` one that is not. The `For` types, over a fixed observer
    type `OR`, have only their constructors. The lifetimes bound the observer (`'or`), the disposal
    (`'sub`) and the observable (`'oe`); erasing never changes the mode.

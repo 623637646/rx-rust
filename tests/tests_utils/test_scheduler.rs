@@ -266,7 +266,7 @@ where
         task: Task<TC, P>,
         delay: Option<Duration>,
     ) -> DisposeOnDrop<Self::Disposal> {
-        fn erase<D: Disposable + Send + 'static>(
+        fn erase<D: Disposable + Send + Sync + 'static>(
             handle: DisposeOnDrop<D>,
         ) -> DisposeOnDrop<SendBoxedDisposal<'static>> {
             handle.map_inner(SendBoxedDisposal::new)
