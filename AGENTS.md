@@ -245,8 +245,9 @@ an issue when they fail.
   `concat_eager_map` are that machine with an observer that puts the values back in order. Each
   operator names its store, and the selector of an `*_all` form, inside `pub(crate)` aliases of its
   own (`merge_all::{MergeAllObserver, MergeAllObserverOf, MergeAllInnerObserver}` and the same per
-  store), which the operators built on it take as they take its `Disposal`, so no store or selector
-  type appears in a where-clause or needs a path of its own. A
+  store), which the operators built on it take — with its `Disposal`, where they are that
+  operator by definition (`concat_all`, the `*_map` forms) — so no store or selector type appears
+  in a where-clause or needs a path of its own. A
   change to it runs its unit tests, `cargo test --lib combining::internal::flatten`, and the
   integration tests of those ten operators.
   The operators that merge a tuple or a list — `merge`, `concat_eager`, and `concat` over a list,
@@ -310,8 +311,9 @@ an issue when they fail.
   already has one, neither for convenience nor to keep an old path:
   - an item moved to a public module is named there: `boxed_observer::BoxedObserverExt`, not also
     `observer::BoxedObserverExt`;
-  - an operator built on another, or on the scheduler, names their items where they are:
-    `type Disposal = window_with_count_and_skip::Disposal<…>`, `scheduler::StreamAck`;
+  - an operator that names another's items, or the scheduler's, names them where they are:
+    `window_with_count`, which is `window_with_count_and_skip` by definition, takes
+    `window_with_count_and_skip::Disposal<…>`; `from_stream_acked` takes `scheduler::StreamAck`;
   - a `#[macro_export]` macro has its path at the crate root, and is imported from there.
 
   Of the machinery in an `internal/` module, users name nothing, since nothing there would have a
@@ -326,7 +328,8 @@ an issue when they fail.
   module (`merge_all::MergeAllObserver`, `buffer_with_count::BufferWithCountObserver`), which
   holds the machinery's parameters — a store, a selector, a duplication — so that the where-clause
   of its `Observable` impl names none of them; an operator built on another takes that one's
-  aliases, as it takes its `Disposal` (`flat_map` takes `merge_all::MergeAllObserverOf`).
+  aliases (`flat_map` takes `merge_all::MergeAllObserverOf`), and its `Disposal` only where it is
+  that operator by definition (see "The `Disposal`" below).
   Privacy does not check those where-clauses, so neither the alias nor what it names needs a public
   path, and the alias is not `#[doc(hidden)] pub`. `grep -rnE "^pub use" src`
   lists the re-exports. After removing or moving a path, run `cargo check --all-targets`, and
@@ -432,7 +435,7 @@ an issue when they fail.
   `EitherDisposal`, whose `Disposable` impls ask for it themselves.
 - **Type aliases for repeated shapes**: a helper names the types an operator built on it spells
   out, from the operator's source and scheduler types: `XxxOf<OE, …>` in the helper's module
-  (`subscribe_with_auto_dispose_on_termination::{ObserverOf, DisposalOf}`), `JoinedModeOf<A, B>` and
+  (`subscribe_with_auto_dispose_on_termination::ObserverOf`), `JoinedModeOf<A, B>` and
   `ChainDisposalOf<A, B>` in `observable` for an operator with two sources, `JoinedSchedulerModeOf<OE, S>`
   and `ChainSchedulerDisposalOf<S, OE>` (the task's disposal, then the source's) for one with a
   source and a scheduler, `BoxedObserverOf<'a, OE>` for the boxed observer of a source's mode, `BoxedObservableOf` /

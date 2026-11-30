@@ -21,6 +21,7 @@
 //! downstream observer through the context:
 //! ```rust
 //! use rx_rust::{
+//!     delegate_disposal,
 //!     disposable::{Disposable, dispose_on_drop::DisposeOnDrop},
 //!     observable::{ChainDisposalOf, JoinedModeOf, Observable, ObservableExt, ObservableTypes},
 //!     observer::{Flow, Observer, Termination},
@@ -34,8 +35,17 @@
 //!
 //! struct TotalUntil<A, B> { first: A, second: B, limit: i32 }
 //!
-//! // Nothing here depends on the observer: the disposal names the mode, the events, the model and
-//! // the sources' disposals, never the observer's type.
+//! // The disposal is a type of the operator's own, not the helper's: another implementation would
+//! // change that one, and the public type with it. Its parameters are the mode, the error and the
+//! // sources' disposals; the model and the way the two are chained stay inside.
+//! delegate_disposal!(
+//!     /// The disposal of a `TotalUntil` subscription.
+//!     Disposal<M, E, D1, D2>,
+//!     TwoStepsDisposal<M, i32, E, i32, D1, D2>,
+//!     where M: ThreadMode, D1: Disposable, D2: Disposable
+//! );
+//!
+//! // Nothing here depends on the observer.
 //! impl<E, A, B> ObservableTypes for TotalUntil<A, B>
 //! where
 //!     A: ObservableTypes<Item = i32, Error = E>,
@@ -44,7 +54,7 @@
 //!     type Item = i32;
 //!     type Error = E;
 //!     type Mode = JoinedModeOf<A, B>;
-//!     type Disposal = TwoStepsDisposal<JoinedModeOf<A, B>, i32, E, i32, A::Disposal, B::Disposal>;
+//!     type Disposal = Disposal<JoinedModeOf<A, B>, E, A::Disposal, B::Disposal>;
 //! }
 //!
 //! // Both sources are subscribed with the operator's own observer, which is named here.
@@ -70,6 +80,7 @@
 //!             |context| Some(self.first.subscribe(TotalObserver { context: context.clone(), limit })),
 //!             |context| Some(self.second.subscribe(TotalObserver { context: context.clone(), limit })),
 //!         )
+//!         .map_inner_into()
 //!     }
 //! }
 //!

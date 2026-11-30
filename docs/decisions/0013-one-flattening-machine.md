@@ -109,11 +109,12 @@ Each operator names its store and, where its items are the observables themselve
 inside aliases of its own: `merge_all::MergeAllObserver` and `MergeAllInnerObserver` for the
 `Enqueue` pair, `switch::SwitchObserver` for `Replace`, `exhaust_all::ExhaustAllObserver` for
 `Ignore`, and a `*ObserverOf<.., F>` beside each for the `*_map` form, whose selector is the user's
-callback. An operator built on another takes those aliases as it takes its `Disposal`: `ConcatAll`
-is `MergeAll`'s pair, `ConcatMap` is `MergeAllObserverOf`. So no `Enqueue`, `Replace`, `Ignore` or
-`Identity` appears in an operator's where-clause, and none of them needs a path outside its
-module — the aliases are `pub(crate)`, as `flatten::SourceObserverOf` is, so the where-clauses of
-the public `Observable` impls name them without widening the public API.
+callback. An operator built on another takes those aliases, and its `Disposal` where it is that
+operator by definition: `ConcatAll` is `MergeAll`'s pair, `ConcatMap` is `MergeAllObserverOf`. So
+no `Enqueue`, `Replace`, `Ignore` or `Identity` appears in an operator's where-clause, and none of
+them needs a path outside its module — the aliases are `pub(crate)`, as
+`flatten::SourceObserverOf` is, so the where-clauses of the public `Observable` impls name them
+without widening the public API.
 
 ### The selector runs on the source's thread
 

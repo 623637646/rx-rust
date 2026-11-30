@@ -16,7 +16,8 @@
 //! - [`BoxedDisposal`] erases the type.
 //!
 //! [`DisposableExt`] wraps any disposal into these, and
-//! [`delegate_disposal!`](crate::delegate_disposal) names a deeply nested combination.
+//! [`delegate_disposal!`](crate::delegate_disposal) gives an operator a disposal of its own over
+//! any of them, however shallow, so that its public type does not follow its implementation.
 //!
 //! # Examples
 //! ```rust

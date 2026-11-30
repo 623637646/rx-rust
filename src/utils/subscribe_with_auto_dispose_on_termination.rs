@@ -120,11 +120,6 @@ pub type ObserverOf<OE, OR> = AutoDisposeOnTerminationObserver<
     <OE as ObservableTypes>::Disposal,
 >;
 
-/// The [`Disposal`] of such an operator over the source `OE`: what its `ObservableTypes::Disposal`
-/// is.
-pub type DisposalOf<OE> =
-    Disposal<<OE as ObservableTypes>::Mode, <OE as ObservableTypes>::Disposal>;
-
 /// The observer [`subscribe_with_auto_dispose_on_termination`] hands to its builder: the
 /// downstream observer, plus the disposal of the source to run when it terminates or stops.
 #[derive(Educe)]
