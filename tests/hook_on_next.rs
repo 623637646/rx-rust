@@ -272,7 +272,7 @@ fn test_mut_ref() {
         |value| {
             *value *= 2;
         },
-        |termination| match termination {
+        |termination: Termination<&mut i32>| match termination {
             Termination::Completed => panic!(),
             Termination::Error(error) => {
                 *error *= 2;
